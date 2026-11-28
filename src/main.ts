@@ -57,6 +57,7 @@ const TIMEZONE_PRESETS: Array<{ label: string; value: string }> = [
 
 type ModalMode =
   | { kind: "none" }
+  | { kind: "downloads" }
   | ({ kind: "add"; providerId: ProviderId } & AccountDraft)
   | ({ kind: "rename"; account: AccountRecord } & AccountDraft)
   | { kind: "remove"; account: AccountRecord }
@@ -242,6 +243,9 @@ const ICON_BOLT = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" s
 const ICON_SORT = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M6 12h12"/><path d="M10 18h4"/></svg>`;
 const ICON_GROUP = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 10h.01"/><path d="M12 10h.01"/><path d="M16 10h.01"/></svg>`;
 const ICON_PIN = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/><line x1="12" x2="12" y1="7" y2="13"/><line x1="15" x2="9" y1="10" y2="10"/></svg>`;
+const ICON_SIDEBAR_COLLAPSE = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><polyline points="16 9 13 12 16 15"/></svg>`;
+const ICON_SIDEBAR_EXPAND = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><polyline points="13 9 16 12 13 15"/></svg>`;
+const ICON_FOLDER_DOWN = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="10" x2="12" y2="16"/><polyline points="9 13 12 16 15 13"/></svg>`;
 const ICON_SYNC = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`;
 const ICON_QR_SCAN = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" x2="17" y1="12" y2="12"/></svg>`;
 const syncingMsgIds = new Set<string>();
@@ -331,6 +335,63 @@ let groupSending = false;
 let lastRenderedUpdateStage: string | null = null;
 const copyingCookies = new Set<string>();
 let downloadToast: DownloadNoticeEvent | null = null;
+type DownloadHistoryItem = DownloadNoticeEvent & { at: number };
+// 本次运行期间的下载记录（后端只保留最近 32 条可打开的文件）
+let downloadHistory: DownloadHistoryItem[] = [];
+let downloadsUnseen = false;
+
+function recordDownloadEvent(evt: DownloadNoticeEvent): void {
+  const idx = downloadHistory.findIndex((d) => d.id === evt.id);
+  const item: DownloadHistoryItem = { ...evt, at: Date.now() };
+  if (idx >= 0) {
+    downloadHistory[idx] = { ...downloadHistory[idx], ...item };
+  } else {
+    downloadHistory.unshift(item);
+    if (downloadHistory.length > 32) downloadHistory = downloadHistory.slice(0, 32);
+  }
+  if (evt.status !== "started" && modal.kind !== "downloads") {
+    downloadsUnseen = true;
+  }
+}
+
+function sidebarCollapsedEffective(state: ManagerSnapshot): boolean {
+  // 打开弹窗时临时展开（弹窗渲染在账号栏内），与后端布局计算保持一致
+  return Boolean(state.settings.sidebarCollapsed) && modal.kind === "none";
+}
+
+function shortcutModLabel(): string {
+  return /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
+}
+
+async function toggleSidebarCollapsed(): Promise<void> {
+  if (!snapshot || isMobilePlatform(snapshot.platform)) return;
+  const next = !snapshot.settings.sidebarCollapsed;
+  try {
+    snapshot = await invoke<ManagerSnapshot>("set_sidebar_collapsed", { collapsed: next });
+  } catch (err) {
+    snapshot = { ...snapshot, notice: String(err) };
+  }
+  rerenderPreservingScroll();
+}
+
+async function runDownloadCommand(cmd: string, args: Record<string, unknown> = {}): Promise<void> {
+  try {
+    await invoke<void>(cmd, args);
+  } catch (err) {
+    if (modal.kind === "downloads") {
+      window.alert(String(err));
+    } else if (snapshot) {
+      snapshot = { ...snapshot, notice: String(err) };
+      rerenderPreservingScroll();
+    }
+  }
+}
+
+function formatDownloadTime(at: number): string {
+  const d = new Date(at);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 let downloadToastTimer: number | undefined;
 let draggingAccountUuid: string | null = null;
 
@@ -1354,6 +1415,48 @@ function formatGroupPickerHint(
 function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
   const platform = state.platform;
   if (modal.kind === "none") return "";
+  if (modal.kind === "downloads") {
+    const rows = downloadHistory.length
+      ? downloadHistory
+          .map((d) => {
+            const statusText =
+              d.status === "started" ? "下载中" : d.status === "completed" ? "已完成" : "失败";
+            const statusCls = d.status === "completed" ? "ok" : d.status === "failed" ? "err" : "";
+            const actions =
+              d.status === "completed"
+                ? `<button class="mini-btn" data-download-open="${d.id}" type="button">打开</button>
+                   <button class="mini-btn" data-download-reveal="${d.id}" type="button">显示</button>`
+                : "";
+            return `
+              <div class="download-row">
+                <div class="download-row-main">
+                  <div class="download-row-name" title="${escapeHtml(d.filename)}">${escapeHtml(d.filename)}</div>
+                  <div class="download-row-meta">
+                    <span class="download-row-status ${statusCls}">${statusText}</span>
+                    <span>${formatDownloadTime(d.at)}</span>
+                    ${d.status === "failed" && d.error ? `<span title="${escapeHtml(d.error)}">${escapeHtml(d.error)}</span>` : ""}
+                  </div>
+                </div>
+                <div class="download-row-actions">${actions}</div>
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="modal-hint">本次运行还没有下载过文件。</div>`;
+    return `
+      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
+        <div class="modal-card">
+          <div class="modal-title">下载的文件</div>
+          <div class="download-list">${rows}</div>
+          <div class="modal-footer">
+            ${downloadHistory.length ? `<button id="downloads-clear-btn" class="btn" type="button">清空列表</button>` : ""}
+            <button id="downloads-folder-btn" class="btn" type="button">打开下载文件夹</button>
+            <button id="downloads-close-btn" class="btn primary" type="button">关闭</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
   if (modal.kind === "update") {
     return renderUpdateModal();
   }
@@ -3271,7 +3374,7 @@ function render(): void {
     `;
   } else {
     root.innerHTML = `
-      <div class="desktop-shell">
+      <div class="desktop-shell ${sidebarCollapsedEffective(snapshot) ? "sidebar-collapsed" : ""}">
         <aside class="service-rail">
           <div class="rail-brand" title="叠号 · AI 助手账号切换器">
             <img src="/logos/app-logo.svg" alt="叠号" class="rail-brand-img" draggable="false" />
@@ -3296,6 +3399,25 @@ function render(): void {
               .join("")}
           </div>
           <div class="rail-footer">
+            <button
+              id="sidebar-toggle-btn"
+              class="rail-util-btn"
+              title="${snapshot.settings.sidebarCollapsed ? "展开账号栏" : "收起账号栏"}（${shortcutModLabel()}+B）"
+              type="button"
+            >
+              ${snapshot.settings.sidebarCollapsed ? ICON_SIDEBAR_EXPAND : ICON_SIDEBAR_COLLAPSE}
+              <span class="rail-util-label">${snapshot.settings.sidebarCollapsed ? "展开" : "收起"}</span>
+            </button>
+            <button
+              id="downloads-btn"
+              class="rail-util-btn"
+              title="下载的文件"
+              type="button"
+            >
+              ${ICON_FOLDER_DOWN}
+              <span class="rail-util-label">下载</span>
+              ${downloadsUnseen ? `<span class="update-dot" aria-hidden="true"></span>` : ""}
+            </button>
             <button
               id="sync-btn"
               class="rail-util-btn"
@@ -4034,6 +4156,38 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#theme-toggle-btn")?.addEventListener("click", () => {
     cycleThemeMode();
+  });
+
+  document.querySelector("#sidebar-toggle-btn")?.addEventListener("click", () => {
+    void toggleSidebarCollapsed();
+  });
+
+  document.querySelector("#downloads-btn")?.addEventListener("click", async () => {
+    if (modal.kind !== "none") return;
+    downloadsUnseen = false;
+    await setModal({ kind: "downloads" });
+  });
+  document.querySelector("#downloads-close-btn")?.addEventListener("click", async () => {
+    await setModal({ kind: "none" });
+  });
+  document.querySelector("#downloads-folder-btn")?.addEventListener("click", () => {
+    void runDownloadCommand("open_downloads_folder");
+  });
+  document.querySelector("#downloads-clear-btn")?.addEventListener("click", () => {
+    downloadHistory = downloadHistory.filter((d) => d.status === "started");
+    rerenderPreservingScroll();
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-download-open]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const downloadId = Number(btn.dataset.downloadOpen);
+      if (Number.isFinite(downloadId)) void runDownloadCommand("open_downloaded_file", { downloadId });
+    });
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-download-reveal]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const downloadId = Number(btn.dataset.downloadReveal);
+      if (Number.isFinite(downloadId)) void runDownloadCommand("reveal_downloaded_file", { downloadId });
+    });
   });
 
   document.querySelector("#settings-btn")?.addEventListener("click", async () => {
@@ -5916,6 +6070,7 @@ async function bootstrap(): Promise<void> {
 
   await listen<DownloadNoticeEvent>("download-event", (event) => {
     downloadToast = event.payload;
+    recordDownloadEvent(event.payload);
     clearDownloadToastTimer();
     rerenderPreservingScroll();
     scheduleDownloadToastDismiss();
@@ -5981,6 +6136,11 @@ async function bootstrap(): Promise<void> {
         target.tagName === "TEXTAREA" ||
         target.isContentEditable)
     ) {
+      return;
+    }
+    if ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === "b") {
+      ev.preventDefault();
+      await toggleSidebarCollapsed();
       return;
     }
     if ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && !ev.altKey) {

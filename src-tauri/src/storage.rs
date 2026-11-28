@@ -76,6 +76,8 @@ pub struct AppSettings {
   pub silent_sync_interval_mins: u16,
   #[serde(default)]
   pub webdav: WebDavConfig,
+  #[serde(default)]
+  pub sidebar_collapsed: bool,
 }
 
 impl Default for AppSettings {
@@ -87,6 +89,7 @@ impl Default for AppSettings {
       isolate_same_proxy_keep_alive: true,
       silent_sync_interval_mins: default_silent_sync_interval_mins(),
       webdav: WebDavConfig::default(),
+      sidebar_collapsed: false,
     }
   }
 }

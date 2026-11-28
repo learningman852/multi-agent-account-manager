@@ -33,6 +33,7 @@ export interface AppSettings {
   isolateSameProxyKeepAlive: boolean;
   silentSyncIntervalMins: number;
   webdav?: WebDavConfig;
+  sidebarCollapsed?: boolean;
 }
 
 export interface ProxyTestResult {

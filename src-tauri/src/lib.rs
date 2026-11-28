@@ -152,6 +152,30 @@ async fn reveal_downloaded_file(
 }
 
 #[tauri::command]
+async fn open_downloaded_file(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  download_id: u64,
+) -> Result<(), String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以打开下载文件".to_string());
+  }
+  mgr.open_downloaded_file(download_id).await
+}
+
+#[tauri::command]
+async fn open_downloads_folder(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<(), String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以打开下载文件夹".to_string());
+  }
+  mgr.open_downloads_folder(&app).await
+}
+
+#[tauri::command]
 async fn switch_account(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -168,6 +192,19 @@ async fn set_modal_active(
   active: bool,
 ) -> Result<ManagerSnapshot, String> {
   mgr.set_modal_active(&app, active).await
+}
+
+#[tauri::command]
+async fn set_sidebar_collapsed(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  collapsed: bool,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以修改布局".to_string());
+  }
+  mgr.set_sidebar_collapsed(&app, collapsed).await
 }
 
 #[tauri::command]
@@ -881,8 +918,11 @@ pub fn run() {
       reload_account,
       clear_account_data,
       reveal_downloaded_file,
+      open_downloaded_file,
+      open_downloads_folder,
       switch_account,
       set_modal_active,
+      set_sidebar_collapsed,
       open_official_site,
       resolve_uuid_conflict,
       dismiss_notice,

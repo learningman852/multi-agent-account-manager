@@ -47,6 +47,30 @@ const AUTO_ROUTE_STICKY_MAX_USED_PCT: u8 = 85;
 const AUTO_ROUTE_COOLDOWN_MS: u64 = 120_000;
 #[cfg(desktop)]
 const LEFT_PANE_WIDTH: f64 = 380.0;
+/// 账号栏收起后只保留最左侧服务导航栏（与 CSS `.service-rail` 宽度一致）
+#[cfg(desktop)]
+const RAIL_ONLY_WIDTH: f64 = 68.0;
+/// 账号页面里点到的站外链接（非本服务域名）改用系统默认浏览器打开。
+/// 同一网址 1.5 秒内只打开一次，避免 on_navigation 与 on_new_window 重复触发。
+#[cfg(desktop)]
+fn open_link_in_system_browser(url: &Url) -> bool {
+  if !matches!(url.scheme(), "http" | "https") {
+    return false;
+  }
+  static LAST_OPENED: std::sync::Mutex<Option<(String, std::time::Instant)>> =
+    std::sync::Mutex::new(None);
+  {
+    let mut last = LAST_OPENED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((prev, at)) = last.as_ref() {
+      if prev == url.as_str() && at.elapsed() < std::time::Duration::from_millis(1500) {
+        return true;
+      }
+    }
+    *last = Some((url.as_str().to_string(), std::time::Instant::now()));
+  }
+  platform::open_external_browser(url.as_str()).is_ok()
+}
+
 #[cfg(desktop)]
 const MAX_WARM_DESKTOP_VIEWS: usize = 10;
 #[cfg(desktop)]
@@ -4703,7 +4727,13 @@ impl SessionManager {
     );
     let _ = (win_w, win_h);
 
-    let left_phys = ((LEFT_PANE_WIDTH * scale).round().max(0.0) as u32).min(phys_size.width);
+    // 弹窗需要完整的中间栏来展示，打开弹窗时临时展开
+    let left_pane_w = if locked.store.settings.sidebar_collapsed && !locked.modal_active {
+      RAIL_ONLY_WIDTH
+    } else {
+      LEFT_PANE_WIDTH
+    };
+    let left_phys = ((left_pane_w * scale).round().max(0.0) as u32).min(phys_size.width);
     let right_phys = phys_size.width.saturating_sub(left_phys);
 
     let active_committed_label = locked.active_slot.as_ref().and_then(|slot| {
@@ -6131,6 +6161,57 @@ impl SessionManager {
     }
   }
 
+  /// 用系统默认程序打开已下载的文件
+  pub async fn open_downloaded_file(&self, download_id: u64) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+      let path = self
+        .recent_downloads
+        .lock()
+        .unwrap()
+        .get(&download_id)
+        .cloned()
+        .ok_or_else(|| "未找到对应的下载文件记录".to_string())?;
+      if !path.exists() {
+        return Err("文件已被移动或删除".to_string());
+      }
+      open::that_detached(&path).map_err(|e| format!("打开文件失败: {e}"))
+    }
+    #[cfg(not(desktop))]
+    {
+      let _ = download_id;
+      Err("当前平台不支持打开本地文件".to_string())
+    }
+  }
+
+  /// 打开下载文件夹：优先最近一次下载所在目录，否则系统「下载」目录
+  pub async fn open_downloads_folder(&self, app: &AppHandle) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+      let latest_dir = {
+        let recent = self.recent_downloads.lock().unwrap();
+        recent
+          .iter()
+          .max_by_key(|(id, _)| **id)
+          .and_then(|(_, p)| p.parent().map(|d| d.to_path_buf()))
+          .filter(|d| d.exists())
+      };
+      let dir = match latest_dir {
+        Some(d) => d,
+        None => app
+          .path()
+          .download_dir()
+          .map_err(|e| format!("无法定位下载目录: {e}"))?,
+      };
+      open::that_detached(&dir).map_err(|e| format!("打开下载文件夹失败: {e}"))
+    }
+    #[cfg(not(desktop))]
+    {
+      let _ = app;
+      Err("当前平台不支持打开本地文件夹".to_string())
+    }
+  }
+
   #[cfg_attr(target_os = "macos", allow(dead_code))]
   fn collect_provider_cookie_urls(spec: &ProviderSpec) -> Vec<Url> {
     let mut urls = Vec::new();
@@ -6937,6 +7018,24 @@ impl SessionManager {
     Ok(Self::snapshot_from_locked(&locked))
   }
 
+  /// 收起 / 展开中间账号栏，并持久化到设置；桌面端会立即重排右侧账号页面
+  pub async fn set_sidebar_collapsed(
+    &self,
+    app: &AppHandle,
+    collapsed: bool,
+  ) -> Result<ManagerSnapshot, String> {
+    let mut locked = self.inner.lock().await;
+    if locked.store.settings.sidebar_collapsed != collapsed {
+      locked.store.settings.sidebar_collapsed = collapsed;
+      save_store_atomic(&locked.store_path, &locked.store)?;
+    }
+    #[cfg(desktop)]
+    Self::apply_desktop_layout_locked(app, &locked);
+    #[cfg(not(desktop))]
+    let _ = app;
+    Ok(Self::snapshot_from_locked(&locked))
+  }
+
   pub async fn open_official_site(
     &self,
     app: &AppHandle,
@@ -7647,6 +7746,7 @@ impl SessionManager {
     let allow_blank_nav = Arc::clone(&allow_blank);
     let spec_for_nav = provider_spec.clone();
     let key_for_nav = key.clone();
+    let active_vid_nav = Arc::clone(&self.active_view_id);
 
     let alive_popup = Arc::clone(&alive_flag);
     let active_vid_popup = Arc::clone(&self.active_view_id);
@@ -7718,7 +7818,13 @@ impl SessionManager {
           });
           false
         }
-        NavigationDecision::Deny => false,
+        NavigationDecision::Deny => {
+          // 仅当前前台账号页面里的站外跳转才交给系统浏览器，后台保活页的重定向直接拦截
+          if active_vid_nav.load(Ordering::SeqCst) == view_instance_id {
+            open_link_in_system_browser(url);
+          }
+          false
+        }
       }
     })
     .on_new_window(move |url, features| {
@@ -7741,6 +7847,8 @@ impl SessionManager {
           return tauri::webview::NewWindowResponse::Deny;
         }
         NavigationDecision::Deny => {
+          // target=_blank / window.open 打开的站外网址：用系统默认浏览器
+          open_link_in_system_browser(&url);
           return tauri::webview::NewWindowResponse::Deny;
         }
         NavigationDecision::AllowBlank | NavigationDecision::AllowHttps => {}
@@ -7818,7 +7926,15 @@ impl SessionManager {
             });
             false
           }
-          NavigationDecision::Deny => false,
+          NavigationDecision::Deny => {
+            // 先开 about:blank 再跳转的站外链接：转交系统浏览器并关掉空白弹窗
+            if open_link_in_system_browser(nav_url) {
+              if let Some(pw) = app_popup_nav.get_webview_window(&popup_label_for_close) {
+                let _ = pw.close();
+              }
+            }
+            false
+          }
         }
       });
 
