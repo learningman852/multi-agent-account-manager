@@ -369,10 +369,40 @@ function shortcutModLabel(): string {
   return /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
 }
 
+/** 弹窗正在保存 / 传输 / 安装时不能被关掉 */
+function modalIsBusy(): boolean {
+  return (
+    ((modal.kind === "add" ||
+      modal.kind === "rename" ||
+      modal.kind === "group" ||
+      modal.kind === "group-knowledge" ||
+      modal.kind === "external-agents" ||
+      modal.kind === "settings") &&
+      Boolean(modal.saving)) ||
+    (modal.kind === "sync" &&
+      Boolean(
+        modal.lanShareBusy ||
+          modal.lanPullBusy ||
+          modal.lanScanBusy ||
+          modal.fileExportBusy ||
+          modal.fileImportBusy
+      )) ||
+    (modal.kind === "update" && updateState.installing)
+  );
+}
+
 async function toggleSidebarCollapsed(): Promise<void> {
   if (!snapshot || isMobilePlatform(snapshot.platform)) return;
   const next = !snapshot.settings.sidebarCollapsed;
-  if (next) downloadsPanelOpen = false;
+  if (next) {
+    downloadsPanelOpen = false;
+    // 设置 / 同步 / 更新等弹窗是显示在账号栏里的：收起时顺手关掉，否则看起来像按钮没反应
+    if (modal.kind !== "none") {
+      if (modalIsBusy()) return;
+      await setModal({ kind: "none" });
+      if (!snapshot) return;
+    }
+  }
   try {
     snapshot = await invoke<ManagerSnapshot>("set_sidebar_collapsed", { collapsed: next });
   } catch (err) {
@@ -6130,24 +6160,21 @@ async function bootstrap(): Promise<void> {
       rerenderPreservingScroll();
       return;
     }
+    if (
+      modal.kind !== "none" &&
+      (ev.metaKey || ev.ctrlKey) &&
+      !ev.shiftKey &&
+      !ev.altKey &&
+      ev.key.toLowerCase() === "b"
+    ) {
+      ev.preventDefault();
+      await toggleSidebarCollapsed();
+      return;
+    }
     if (modal.kind !== "none") {
       if (
         ev.key === "Escape" &&
-        !(modal.kind === "add" && modal.saving) &&
-        !(modal.kind === "rename" && modal.saving) &&
-        !(modal.kind === "group" && modal.saving) &&
-        !(modal.kind === "group-knowledge" && modal.saving) &&
-        !(modal.kind === "external-agents" && modal.saving) &&
-        !(modal.kind === "settings" && modal.saving) &&
-        !(
-          modal.kind === "sync" &&
-          (modal.lanShareBusy ||
-            modal.lanPullBusy ||
-            modal.lanScanBusy ||
-            modal.fileExportBusy ||
-            modal.fileImportBusy)
-        ) &&
-        !(modal.kind === "update" && updateState.installing)
+        !modalIsBusy()
       ) {
         ev.preventDefault();
         await setModal({ kind: "none" });
