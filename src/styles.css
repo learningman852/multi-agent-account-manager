@@ -4394,3 +4394,17 @@ body,
   gap: 4px;
   flex-shrink: 0;
 }
+
+.downloads-panel {
+  position: absolute;
+  inset: 56px 0 auto 0;
+  padding: 16px 12px;
+  z-index: 25;
+  max-height: calc(100% - 56px);
+  overflow-y: auto;
+  animation: maam-fade-in 0.14s ease-out;
+}
+.rail-util-btn.active {
+  background: var(--rail-hover);
+  color: var(--text-main);
+}

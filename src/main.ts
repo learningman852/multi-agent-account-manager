@@ -57,7 +57,6 @@ const TIMEZONE_PRESETS: Array<{ label: string; value: string }> = [
 
 type ModalMode =
   | { kind: "none" }
-  | { kind: "downloads" }
   | ({ kind: "add"; providerId: ProviderId } & AccountDraft)
   | ({ kind: "rename"; account: AccountRecord } & AccountDraft)
   | { kind: "remove"; account: AccountRecord }
@@ -339,6 +338,8 @@ type DownloadHistoryItem = DownloadNoticeEvent & { at: number };
 // 本次运行期间的下载记录（后端只保留最近 32 条可打开的文件）
 let downloadHistory: DownloadHistoryItem[] = [];
 let downloadsUnseen = false;
+// 下载列表是非阻塞浮层：不走 setModal，不冻结右侧账号页面，也不影响收起/展开
+let downloadsPanelOpen = false;
 
 function recordDownloadEvent(evt: DownloadNoticeEvent): void {
   const idx = downloadHistory.findIndex((d) => d.id === evt.id);
@@ -349,7 +350,7 @@ function recordDownloadEvent(evt: DownloadNoticeEvent): void {
     downloadHistory.unshift(item);
     if (downloadHistory.length > 32) downloadHistory = downloadHistory.slice(0, 32);
   }
-  if (evt.status !== "started" && modal.kind !== "downloads") {
+  if (evt.status !== "started" && !downloadsPanelOpen) {
     downloadsUnseen = true;
   }
 }
@@ -366,6 +367,7 @@ function shortcutModLabel(): string {
 async function toggleSidebarCollapsed(): Promise<void> {
   if (!snapshot || isMobilePlatform(snapshot.platform)) return;
   const next = !snapshot.settings.sidebarCollapsed;
+  if (next) downloadsPanelOpen = false;
   try {
     snapshot = await invoke<ManagerSnapshot>("set_sidebar_collapsed", { collapsed: next });
   } catch (err) {
@@ -378,9 +380,7 @@ async function runDownloadCommand(cmd: string, args: Record<string, unknown> = {
   try {
     await invoke<void>(cmd, args);
   } catch (err) {
-    if (modal.kind === "downloads") {
-      window.alert(String(err));
-    } else if (snapshot) {
+    if (snapshot) {
       snapshot = { ...snapshot, notice: String(err) };
       rerenderPreservingScroll();
     }
@@ -1412,10 +1412,9 @@ function formatGroupPickerHint(
   return `支持网页账号与 API / CLI 混合协同（已选 ${selectedCount}/30）。`;
 }
 
-function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
-  const platform = state.platform;
-  if (modal.kind === "none") return "";
-  if (modal.kind === "downloads") {
+function renderDownloadsPanel(): string {
+  if (!downloadsPanelOpen) return "";
+  {
     const rows = downloadHistory.length
       ? downloadHistory
           .map((d) => {
@@ -1444,7 +1443,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           .join("")
       : `<div class="modal-hint">本次运行还没有下载过文件。</div>`;
     return `
-      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
+      <div class="downloads-panel" role="region" aria-label="下载的文件">
         <div class="modal-card">
           <div class="modal-title">下载的文件</div>
           <div class="download-list">${rows}</div>
@@ -1457,6 +1456,11 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       </div>
     `;
   }
+}
+
+function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
+  const platform = state.platform;
+  if (modal.kind === "none") return "";
   if (modal.kind === "update") {
     return renderUpdateModal();
   }
@@ -2492,6 +2496,7 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
     ${conflictsHtml}
     <div class="account-list">${listBody}</div>
     ${renderDownloadToast()}
+    ${renderDownloadsPanel()}
     ${renderModal(state, provider)}
   `;
 }
@@ -2897,6 +2902,7 @@ function renderGroupMiddleContent(state: ManagerSnapshot, provider: ProviderInfo
     ${noticeHtml}
     <div class="account-list">${listBody}</div>
     ${renderDownloadToast()}
+    ${renderDownloadsPanel()}
     ${renderModal(state, provider)}
   `;
 }
@@ -3410,7 +3416,7 @@ function render(): void {
             </button>
             <button
               id="downloads-btn"
-              class="rail-util-btn"
+              class="rail-util-btn ${downloadsPanelOpen ? "active" : ""}"
               title="下载的文件"
               type="button"
             >
@@ -4165,10 +4171,17 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#downloads-btn")?.addEventListener("click", async () => {
     if (modal.kind !== "none") return;
     downloadsUnseen = false;
-    await setModal({ kind: "downloads" });
+    downloadsPanelOpen = !downloadsPanelOpen;
+    if (downloadsPanelOpen && snapshot?.settings.sidebarCollapsed) {
+      // 账号栏收起时没有地方显示列表，先展开
+      await toggleSidebarCollapsed();
+      return;
+    }
+    rerenderPreservingScroll();
   });
-  document.querySelector("#downloads-close-btn")?.addEventListener("click", async () => {
-    await setModal({ kind: "none" });
+  document.querySelector("#downloads-close-btn")?.addEventListener("click", () => {
+    downloadsPanelOpen = false;
+    rerenderPreservingScroll();
   });
   document.querySelector("#downloads-folder-btn")?.addEventListener("click", () => {
     void runDownloadCommand("open_downloads_folder");
@@ -6105,6 +6118,12 @@ async function bootstrap(): Promise<void> {
   });
 
   window.addEventListener("keydown", async (ev) => {
+    if (modal.kind === "none" && downloadsPanelOpen && ev.key === "Escape") {
+      ev.preventDefault();
+      downloadsPanelOpen = false;
+      rerenderPreservingScroll();
+      return;
+    }
     if (modal.kind !== "none") {
       if (
         ev.key === "Escape" &&
