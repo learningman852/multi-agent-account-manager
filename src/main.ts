@@ -360,6 +360,11 @@ function sidebarCollapsedEffective(state: ManagerSnapshot): boolean {
   return Boolean(state.settings.sidebarCollapsed) && modal.kind === "none";
 }
 
+function renderSidebarCollapseBtn(state: ManagerSnapshot): string {
+  if (isMobilePlatform(state.platform)) return "";
+  return `<button id="sidebar-collapse-btn" class="sidebar-collapse-btn" title="收起账号栏（${shortcutModLabel()}+B）" aria-label="收起账号栏" type="button">${ICON_SIDEBAR_COLLAPSE}</button>`;
+}
+
 function shortcutModLabel(): string {
   return /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
 }
@@ -2480,6 +2485,7 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
   return `
     <div class="column-header">
       <div class="provider-title-wrap">
+        ${renderSidebarCollapseBtn(state)}
         <span class="provider-title">${escapeHtml(provider.name)}</span>
         ${
           !provider.enabled
@@ -2891,6 +2897,7 @@ function renderGroupMiddleContent(state: ManagerSnapshot, provider: ProviderInfo
   return `
     <div class="column-header">
       <div class="provider-title-wrap">
+        ${renderSidebarCollapseBtn(state)}
         <span class="provider-title">多账号群聊</span>
         ${state.groupChats.length > 0 ? `<span class="count-badge">${state.groupChats.length}</span>` : ""}
       </div>
@@ -3385,6 +3392,11 @@ function render(): void {
           <div class="rail-brand" title="叠号 · AI 助手账号切换器">
             <img src="/logos/app-logo.svg" alt="叠号" class="rail-brand-img" draggable="false" />
           </div>
+          ${
+            snapshot.settings.sidebarCollapsed
+              ? `<button id="sidebar-expand-btn" class="rail-expand-btn" title="展开账号栏（${shortcutModLabel()}+B）" aria-label="展开账号栏" type="button">${ICON_SIDEBAR_EXPAND}</button>`
+              : ""
+          }
           <div class="rail-divider"></div>
           <div class="rail-providers">
             <button id="group-chat-rail-btn" class="rail-btn ${isGroupsView ? "active" : ""}" title="多账号群聊（桌面端）" type="button">
@@ -3405,15 +3417,6 @@ function render(): void {
               .join("")}
           </div>
           <div class="rail-footer">
-            <button
-              id="sidebar-toggle-btn"
-              class="rail-util-btn"
-              title="${snapshot.settings.sidebarCollapsed ? "展开账号栏" : "收起账号栏"}（${shortcutModLabel()}+B）"
-              type="button"
-            >
-              ${snapshot.settings.sidebarCollapsed ? ICON_SIDEBAR_EXPAND : ICON_SIDEBAR_COLLAPSE}
-              <span class="rail-util-label">${snapshot.settings.sidebarCollapsed ? "展开" : "收起"}</span>
-            </button>
             <button
               id="downloads-btn"
               class="rail-util-btn ${downloadsPanelOpen ? "active" : ""}"
@@ -4164,7 +4167,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     cycleThemeMode();
   });
 
-  document.querySelector("#sidebar-toggle-btn")?.addEventListener("click", () => {
+  document.querySelector("#sidebar-collapse-btn")?.addEventListener("click", () => {
+    void toggleSidebarCollapsed();
+  });
+  document.querySelector("#sidebar-expand-btn")?.addEventListener("click", () => {
     void toggleSidebarCollapsed();
   });
 
