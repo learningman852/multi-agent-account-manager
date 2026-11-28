@@ -17,7 +17,7 @@ on:
         default: false
         required: false
       windows_only:
-        description: Only build the Windows installer (skip macOS / Android / iOS)
+        description: Only build the Windows installer (skip macOS / Android / iOS); with publish_release it publishes a Windows-only release for in-app updates
         type: boolean
         default: true
         required: false
@@ -325,6 +325,92 @@ jobs:
             fi
             gh release create "$RELEASE_TAG" "${files[@]}" \
               "${extra_args[@]}" \
+              --title "叠号 $RELEASE_TAG" \
+              --notes-file "$pub_dir/release-notes.txt"
+          fi
+
+  publish-windows:
+    name: Publish Windows Release
+    needs: [desktop]
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_only && inputs.publish_release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-x64-nsis
+          path: ${{ runner.temp }}/artifacts/windows
+      - name: Prepare Windows release and latest.json
+        run: |
+          pub_dir="$RUNNER_TEMP/publish"
+          mkdir -p "$pub_dir"
+          win_exe=$(find "$RUNNER_TEMP/artifacts/windows" -name '*-setup.exe' -type f | head -n 1)
+          if [ -z "$win_exe" ]; then
+            echo "Missing Windows installer" >&2
+            exit 1
+          fi
+          cp "$win_exe" "$pub_dir/account-manager-windows-x64-setup.exe"
+
+          version=$(jq -r '.version' src-tauri/tauri.conf.json)
+          tag="v${version}"
+          base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}"
+          pub_date=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          win_sha=$(sha256sum "$pub_dir/account-manager-windows-x64-setup.exe" | awk '{print $1}')
+          win_size=$(stat -c%s "$pub_dir/account-manager-windows-x64-setup.exe")
+
+          prev_tag=$(git tag --sort=-creatordate | grep -vxF "$tag" | head -n 1 || true)
+          if [ -n "$prev_tag" ]; then
+            notes=$(git log "${prev_tag}..HEAD" --pretty=format:"- %s" 2>/dev/null || true)
+          fi
+          if [ -z "${notes:-}" ]; then
+            notes=$(git log -n 10 --pretty=format:"- %s" 2>/dev/null || echo "Release ${tag}")
+          fi
+
+          jq -n \
+            --arg version "$version" \
+            --arg notes "$notes" \
+            --arg pub_date "$pub_date" \
+            --arg release_page_url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}" \
+            --arg win_url "${base_url}/account-manager-windows-x64-setup.exe" \
+            --arg win_sha "$win_sha" \
+            --argjson win_size "$win_size" \
+            '{
+              version: $version,
+              notes: $notes,
+              pub_date: $pub_date,
+              release_page_url: $release_page_url,
+              platforms: {
+                windows: {
+                  url: $win_url,
+                  sha256: $win_sha,
+                  filename: "account-manager-windows-x64-setup.exe",
+                  size: $win_size
+                }
+              }
+            }' > "$pub_dir/latest.json"
+
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          printf '%s\n' "$notes" > "$pub_dir/release-notes.txt"
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pub_dir="$RUNNER_TEMP/publish"
+          files=(
+            "$pub_dir/account-manager-windows-x64-setup.exe"
+            "$pub_dir/latest.json"
+          )
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+            gh release edit "$RELEASE_TAG" --title "叠号 $RELEASE_TAG" --notes-file "$pub_dir/release-notes.txt"
+          else
+            gh release create "$RELEASE_TAG" "${files[@]}" \
+              --target "$GITHUB_SHA" \
               --title "叠号 $RELEASE_TAG" \
               --notes-file "$pub_dir/release-notes.txt"
           fi
