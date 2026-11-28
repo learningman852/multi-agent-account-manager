@@ -16,6 +16,11 @@ on:
         type: boolean
         default: false
         required: false
+      include_ios:
+        description: Also build the unsigned iOS IPA (and attach it to the fork release)
+        type: boolean
+        default: false
+        required: false
       windows_only:
         description: Only build the Windows installer (skip macOS / Android / iOS); with publish_release it publishes a Windows-only release for in-app updates
         type: boolean
@@ -138,7 +143,7 @@ jobs:
 
   ios:
     name: iOS (Unsigned IPA)
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.windows_only }}
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.windows_only || inputs.include_ios }}
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -331,8 +336,8 @@ jobs:
 
   publish-windows:
     name: Publish Windows Release
-    needs: [desktop]
-    if: github.event_name == 'workflow_dispatch' && inputs.windows_only && inputs.publish_release
+    needs: [desktop, ios]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.windows_only && inputs.publish_release && needs.desktop.result == 'success' && (needs.ios.result == 'success' || needs.ios.result == 'skipped') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -345,6 +350,11 @@ jobs:
         with:
           name: windows-x64-nsis
           path: ${{ runner.temp }}/artifacts/windows
+      - uses: actions/download-artifact@v7
+        if: ${{ needs.ios.result == 'success' }}
+        with:
+          name: ios-unsigned-ipa
+          path: ${{ runner.temp }}/artifacts/ios
       - name: Prepare Windows release and latest.json
         run: |
           pub_dir="$RUNNER_TEMP/publish"
@@ -355,6 +365,10 @@ jobs:
             exit 1
           fi
           cp "$win_exe" "$pub_dir/account-manager-windows-x64-setup.exe"
+          ios_ipa=$(find "$RUNNER_TEMP/artifacts/ios" -name '*.ipa' -type f 2>/dev/null | head -n 1 || true)
+          if [ -n "$ios_ipa" ]; then
+            cp "$ios_ipa" "$pub_dir/account-manager-ios-unsigned.ipa"
+          fi
 
           version=$(jq -r '.version' src-tauri/tauri.conf.json)
           tag="v${version}"
@@ -394,6 +408,17 @@ jobs:
               }
             }' > "$pub_dir/latest.json"
 
+          if [ -f "$pub_dir/account-manager-ios-unsigned.ipa" ]; then
+            ipa_sha=$(sha256sum "$pub_dir/account-manager-ios-unsigned.ipa" | awk '{print $1}')
+            ipa_size=$(stat -c%s "$pub_dir/account-manager-ios-unsigned.ipa")
+            jq \
+              --arg ipa_url "${base_url}/account-manager-ios-unsigned.ipa" \
+              --arg ipa_sha "$ipa_sha" \
+              --argjson ipa_size "$ipa_size" \
+              '.platforms.ios = {url: $ipa_url, sha256: $ipa_sha, filename: "account-manager-ios-unsigned.ipa", size: $ipa_size}' \
+              "$pub_dir/latest.json" > "$pub_dir/latest.tmp" && mv "$pub_dir/latest.tmp" "$pub_dir/latest.json"
+          fi
+
           echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
           printf '%s\n' "$notes" > "$pub_dir/release-notes.txt"
       - name: Create or update GitHub Release
@@ -405,6 +430,9 @@ jobs:
             "$pub_dir/account-manager-windows-x64-setup.exe"
             "$pub_dir/latest.json"
           )
+          if [ -f "$pub_dir/account-manager-ios-unsigned.ipa" ]; then
+            files+=("$pub_dir/account-manager-ios-unsigned.ipa")
+          fi
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
             gh release edit "$RELEASE_TAG" --title "叠号 $RELEASE_TAG" --notes-file "$pub_dir/release-notes.txt"

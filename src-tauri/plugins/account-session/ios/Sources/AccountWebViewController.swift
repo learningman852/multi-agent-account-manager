@@ -484,6 +484,21 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     closePopupWebView()
   }
 
+  /// 非本服务域名的 http/https 链接（Google 登录除外）视为站外链接
+  private func isExternalWebLink(_ url: URL) -> Bool {
+    let scheme = url.scheme?.lowercased() ?? ""
+    guard scheme == "https" || scheme == "http" else { return false }
+    if AccountSessionCoordinator.shared.isGoogleOAuthHost(url) { return false }
+    return !AccountSessionCoordinator.shared.hostMatchesAllowed(url, allowedHosts: currentSpec.allowedHosts)
+  }
+
+  /// 站外链接交给系统默认浏览器（Safari 或用户设置的默认浏览器）
+  private func openInSystemBrowser(_ url: URL) {
+    DispatchQueue.main.async {
+      UIApplication.shared.open(url, options: [:], completionHandler: nil)
+    }
+  }
+
   private func closePopupWebView() {
     popupWebView?.stopLoading()
     popupWebView?.removeFromSuperview()
@@ -510,6 +525,19 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       let scheme = url.scheme?.lowercased() ?? ""
       decisionHandler((scheme == "https" || scheme == "http" || scheme == "about" || scheme == "blob" || scheme == "data") ? .allow : .cancel)
       return
+    }
+    // 用户点击的站外链接，或空白弹窗随后跳去的站外网址：用系统浏览器打开
+    if isExternalWebLink(url) {
+      let popupJustOpened = webView === popupWebView
+        && (webView.url == nil || webView.url?.absoluteString == "about:blank")
+      if navigationAction.navigationType == .linkActivated || popupJustOpened {
+        openInSystemBrowser(url)
+        if popupJustOpened {
+          closePopupWebView()
+        }
+        decisionHandler(.cancel)
+        return
+      }
     }
     let scheme = url.scheme?.lowercased() ?? ""
     if scheme != "https" {
@@ -588,6 +616,11 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         spec: currentSpec,
         reason: "iOS 内置窗口暂不支持 Google OAuth，请使用 Chrome 登录后导入 Cookie"
       )
+      return nil
+    }
+    // target=_blank / window.open 打开的站外网址：不开内置弹窗，直接交给系统浏览器
+    if let target = navigationAction.request.url, isExternalWebLink(target) {
+      openInSystemBrowser(target)
       return nil
     }
     closePopupWebView()
