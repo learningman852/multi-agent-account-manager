@@ -1,6 +1,8 @@
 mod group_transport;
 mod platform;
 mod providers;
+#[cfg(desktop)]
+mod reply_notify;
 mod session_manager;
 mod site_adapters;
 mod storage;
@@ -290,6 +292,7 @@ async fn update_app_settings(
   auto_approve: Option<bool>,
   isolate_same_proxy_keep_alive: Option<bool>,
   silent_sync_interval_mins: Option<u16>,
+  reply_notify: Option<bool>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以修改应用设置".to_string());
@@ -302,6 +305,7 @@ async fn update_app_settings(
       auto_approve,
       isolate_same_proxy_keep_alive,
       silent_sync_interval_mins,
+      reply_notify,
     )
     .await
 }

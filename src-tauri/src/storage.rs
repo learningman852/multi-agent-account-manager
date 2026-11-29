@@ -78,6 +78,8 @@ pub struct AppSettings {
   pub webdav: WebDavConfig,
   #[serde(default)]
   pub sidebar_collapsed: bool,
+  #[serde(default = "default_true")]
+  pub reply_notify: bool,
 }
 
 impl Default for AppSettings {
@@ -90,6 +92,7 @@ impl Default for AppSettings {
       silent_sync_interval_mins: default_silent_sync_interval_mins(),
       webdav: WebDavConfig::default(),
       sidebar_collapsed: false,
+      reply_notify: true,
     }
   }
 }

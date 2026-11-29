@@ -107,6 +107,7 @@ type ModalMode =
       autoApprove: boolean;
       isolateSameProxyKeepAlive: boolean;
       silentSyncIntervalMins: number;
+      replyNotify: boolean;
       error?: string;
       saving?: boolean;
     }
@@ -1737,6 +1738,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <label class="setting-row" for="modal-tray-checkbox">
             <span class="setting-label">关闭主窗口时最小化到系统托盘</span>
             <input id="modal-tray-checkbox" class="setting-checkbox" type="checkbox" ${modal.minimizeToTray ? "checked" : ""} ${saving ? "disabled" : ""} />
+          </label>
+          <label class="setting-row" for="modal-reply-notify-checkbox">
+            <span class="setting-label">AI 回复完成时弹系统通知（没在看该账号时）</span>
+            <input id="modal-reply-notify-checkbox" class="setting-checkbox" type="checkbox" ${modal.replyNotify ? "checked" : ""} ${saving ? "disabled" : ""} />
           </label>
           <label class="setting-row" for="modal-auto-approve-checkbox">
             <span class="setting-label">自动审批权限请求（前台与后台保活账号）</span>
@@ -4248,6 +4253,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       autoApprove: Boolean(state.settings.autoApprove),
       isolateSameProxyKeepAlive: state.settings.isolateSameProxyKeepAlive ?? true,
       silentSyncIntervalMins: state.settings.silentSyncIntervalMins ?? 15,
+      replyNotify: state.settings.replyNotify ?? true,
     });
   });
 
@@ -5272,6 +5278,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }
   });
 
+  document.querySelector<HTMLInputElement>("#modal-reply-notify-checkbox")?.addEventListener("change", (ev) => {
+    if (modal.kind === "settings") {
+      modal.replyNotify = (ev.currentTarget as HTMLInputElement).checked;
+    }
+  });
+
   document.querySelector<HTMLInputElement>("#modal-auto-approve-checkbox")?.addEventListener("change", (ev) => {
     if (modal.kind === "settings") {
       modal.autoApprove = (ev.currentTarget as HTMLInputElement).checked;
@@ -5942,6 +5954,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           autoApprove: currentModal.autoApprove,
           isolateSameProxyKeepAlive: currentModal.isolateSameProxyKeepAlive,
           silentSyncIntervalMins: currentModal.silentSyncIntervalMins,
+          replyNotify: currentModal.replyNotify,
         });
       } finally {
         currentModal.saving = false;
@@ -6115,6 +6128,21 @@ async function bootstrap(): Promise<void> {
     }
     render();
     restoreScrollPosition();
+  });
+
+  await listen<{ providerId: string; uuid: string }>("reply-notification-click", async (event) => {
+    const key = event.payload;
+    if (!snapshot || !key) return;
+    const target = snapshot.accounts.find((a) => a.providerId === key.providerId && a.uuid === key.uuid);
+    if (!target || isSameKey(snapshot.activeAccount, target)) return;
+    const alreadyWarm = snapshot.warmAccounts.some(
+      (k) => k.providerId === key.providerId && k.uuid === key.uuid
+    );
+    await callCommand(
+      "switch_account",
+      { providerId: key.providerId, uuid: key.uuid },
+      alreadyWarm ? null : { providerId: key.providerId, uuid: key.uuid }
+    );
   });
 
   await listen<DownloadNoticeEvent>("download-event", (event) => {

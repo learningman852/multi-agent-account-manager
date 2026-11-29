@@ -4071,6 +4071,46 @@ pub struct ScanQrResult {
   pub cancelled: bool,
 }
 
+
+#[cfg(desktop)]
+const REPLY_STATE_PROBE_JS: &str = r#"(() => {
+  try {
+    const vis = (el) => {
+      if (!el || !el.getBoundingClientRect) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 8 || r.height < 8) return false;
+      const st = getComputedStyle(el);
+      return st.display !== 'none' && st.visibility !== 'hidden' && st.pointerEvents !== 'none' && Number(st.opacity || '1') > 0.05;
+    };
+    let generating = false;
+    const stopSel = 'button[aria-label*="Stop" i], button[aria-label*="停止"], button[data-testid*="stop" i], [role="button"][aria-label*="停止"], [role="button"][aria-label*="Stop" i]';
+    for (const b of document.querySelectorAll(stopSel)) {
+      if (b.closest && b.closest('nav, aside, header')) continue;
+      if (b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
+      if (vis(b)) { generating = true; break; }
+    }
+    if (!generating) {
+      for (const b of document.querySelectorAll('button, [role="button"]')) {
+        const t = (b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || '').trim();
+        if (/^(停止|停止生成|停止回复|Stop|Stop generating|Stop response)$/i.test(t) && vis(b)) { generating = true; break; }
+      }
+    }
+    if (!generating && window.__maamNet && Array.isArray(window.__maamNet.entries)) {
+      const now = Date.now();
+      generating = window.__maamNet.entries.some((e) => e && e.isStream && !e.done && now - (e.updatedAt || e.startedAt || 0) < 15000);
+    }
+    let snippet = '';
+    if (!generating) {
+      const msgs = document.querySelectorAll('[data-message-author-role="assistant"], [data-testid*="assistant" i]');
+      const last = msgs.length ? msgs[msgs.length - 1] : null;
+      if (last) snippet = (last.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    }
+    return JSON.stringify({ generating, snippet });
+  } catch (_) {
+    return JSON.stringify({ generating: false, snippet: '' });
+  }
+})()"#;
+
 pub struct SessionManager {
   current_seq: Arc<AtomicU64>,
   active_view_id: Arc<AtomicU64>,
@@ -4332,6 +4372,15 @@ impl SessionManager {
           interval.tick().await;
           mgr_reclaim.reclaim_idle_desktop_webviews(&app_reclaim).await;
         }
+      });
+    }
+
+    #[cfg(desktop)]
+    {
+      let mgr_reply = Arc::clone(self);
+      let app_reply = app.clone();
+      tauri::async_runtime::spawn(async move {
+        mgr_reply.run_reply_notify_loop(&app_reply).await;
       });
     }
 
@@ -6022,6 +6071,7 @@ impl SessionManager {
     auto_approve: Option<bool>,
     isolate_same_proxy_keep_alive: Option<bool>,
     silent_sync_interval_mins: Option<u16>,
+    reply_notify: Option<bool>,
   ) -> Result<ManagerSnapshot, String> {
     let shortcut = raw_shortcut.trim().to_string();
     if shortcut.chars().count() > 80 {
@@ -6068,6 +6118,9 @@ impl SessionManager {
       locked.store.settings.auto_approve = next_auto_approve;
       locked.store.settings.isolate_same_proxy_keep_alive = next_isolate;
       locked.store.settings.silent_sync_interval_mins = next_interval;
+      if let Some(v) = reply_notify {
+        locked.store.settings.reply_notify = v;
+      }
       if let Err(err) = save_store_atomic(&locked.store_path, &locked.store) {
         locked.store.settings = previous;
         return Err(err);
@@ -12087,6 +12140,117 @@ impl SessionManager {
 
       self.emit_snapshot(app, &snap);
       Ok(snap)
+    }
+  }
+
+  /// 后台轮询各账号页面：AI 正在生成 → 结束时，若用户没在看该账号（不是前台账号，或主窗口不在前台），弹系统通知。
+  #[cfg(desktop)]
+  async fn run_reply_notify_loop(self: &Arc<Self>, app: &AppHandle) {
+    #[derive(Default)]
+    struct ReplyWatch {
+      gen_streak: u8,
+      idle_streak: u8,
+      armed: bool,
+      snippet: String,
+    }
+    let mut watches: HashMap<AccountKey, ReplyWatch> = HashMap::new();
+    let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(2000));
+    interval.tick().await;
+    loop {
+      interval.tick().await;
+      let (enabled, targets, active_key) = {
+        let locked = self.inner.lock().await;
+        let targets: Vec<(AccountKey, String)> = locked
+          .warm_pool
+          .iter()
+          .filter(|(_, e)| e.paint_ready && e.alive_flag.load(Ordering::SeqCst))
+          .map(|(k, e)| (k.clone(), e.webview_label.clone()))
+          .collect();
+        (
+          locked.store.settings.reply_notify,
+          targets,
+          locked.active_slot.as_ref().map(|s| s.account_key.clone()),
+        )
+      };
+      if !enabled {
+        watches.clear();
+        continue;
+      }
+      watches.retain(|k, _| targets.iter().any(|(tk, _)| tk == k));
+      for (key, label) in targets {
+        let Some(webview) = app.get_webview(&label) else {
+          continue;
+        };
+        let Some(val) = Self::eval_json_callback(&webview, REPLY_STATE_PROBE_JS).await else {
+          continue;
+        };
+        let generating = val.get("generating").and_then(|v| v.as_bool()).unwrap_or(false);
+        let snippet = val
+          .get("snippet")
+          .and_then(|v| v.as_str())
+          .unwrap_or("")
+          .to_string();
+        let w = watches.entry(key.clone()).or_default();
+        if generating {
+          w.gen_streak = w.gen_streak.saturating_add(1);
+          w.idle_streak = 0;
+          if w.gen_streak >= 2 {
+            w.armed = true;
+          }
+          // 生成期间不要被闲置回收
+          let mut locked = self.inner.lock().await;
+          if let Some(entry) = locked.warm_pool.get_mut(&key) {
+            entry.last_used_ms = now_ms();
+          }
+          continue;
+        }
+        w.gen_streak = 0;
+        w.idle_streak = w.idle_streak.saturating_add(1);
+        if !snippet.is_empty() {
+          w.snippet = snippet;
+        }
+        if !(w.armed && w.idle_streak >= 2) {
+          continue;
+        }
+        w.armed = false;
+        let is_active = active_key.as_ref() == Some(&key);
+        let window_focused = app
+          .get_window("main")
+          .map(|win| {
+            win.is_focused().unwrap_or(false)
+              && win.is_visible().unwrap_or(false)
+              && !win.is_minimized().unwrap_or(false)
+          })
+          .unwrap_or(false);
+        if is_active && window_focused {
+          continue;
+        }
+        let (alias, provider_name) = {
+          let locked = self.inner.lock().await;
+          let alias = locked
+            .store
+            .accounts
+            .iter()
+            .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+            .map(|a| a.alias.clone())
+            .unwrap_or_default();
+          let provider_name = resolve_provider(&key.provider_id)
+            .map(|spec| spec.info.name)
+            .unwrap_or_else(|| key.provider_id.as_str().to_string());
+          (alias, provider_name)
+        };
+        let title = if alias.trim().is_empty() {
+          format!("{provider_name} 回复完成")
+        } else {
+          format!("{alias} · {provider_name} 回复完成")
+        };
+        let body = if w.snippet.trim().is_empty() {
+          "点击切换到该账号查看".to_string()
+        } else {
+          w.snippet.clone()
+        };
+        crate::reply_notify::show_reply_notification(app, key.clone(), &title, &body);
+      }
     }
   }
 

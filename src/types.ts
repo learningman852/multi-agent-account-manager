@@ -34,6 +34,7 @@ export interface AppSettings {
   silentSyncIntervalMins: number;
   webdav?: WebDavConfig;
   sidebarCollapsed?: boolean;
+  replyNotify?: boolean;
 }
 
 export interface ProxyTestResult {
