@@ -305,7 +305,19 @@ body,
   display: flex;
   align-items: center;
   gap: 7px;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
+}
+
+.provider-title-wrap > .provider-title {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.provider-title-wrap > .count-badge,
+.provider-title-wrap > .status-pill {
+  flex-shrink: 0;
 }
 
 .provider-title {

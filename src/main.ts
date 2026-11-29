@@ -2516,7 +2516,7 @@ function renderMiddleContent(state: ManagerSnapshot, provider: ProviderInfo): st
     <div class="column-header">
       <div class="provider-title-wrap">
         ${renderSidebarCollapseBtn(state)}
-        <span class="provider-title">${escapeHtml(provider.name)}</span>
+        <span class="provider-title" title="${escapeHtml(provider.name)}">${escapeHtml(provider.name)}</span>
         ${
           !provider.enabled
             ? `<span class="status-pill">${escapeHtml(provider.statusText)}</span>`
