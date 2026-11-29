@@ -221,7 +221,7 @@ body,
 }
 
 .middle-column {
-  width: min(312px, calc(100% - 68px));
+  width: min(332px, calc(100% - 68px));
   min-width: 0;
   flex-shrink: 0;
   overflow: hidden;

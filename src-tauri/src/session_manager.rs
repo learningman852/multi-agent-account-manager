@@ -46,7 +46,7 @@ const AUTO_ROUTE_STICKY_MAX_USED_PCT: u8 = 85;
 #[cfg_attr(not(desktop), allow(dead_code))]
 const AUTO_ROUTE_COOLDOWN_MS: u64 = 120_000;
 #[cfg(desktop)]
-const LEFT_PANE_WIDTH: f64 = 380.0;
+const LEFT_PANE_WIDTH: f64 = 400.0; // 68 导航栏 + 332 账号栏（0.2.9 加宽 20，标题不再省略）
 /// 账号栏收起后只保留最左侧服务导航栏（与 CSS `.service-rail` 宽度一致）
 #[cfg(desktop)]
 const RAIL_ONLY_WIDTH: f64 = 68.0;
