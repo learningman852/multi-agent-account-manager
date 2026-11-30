@@ -1,6 +1,6 @@
 [package]
 name = "multi-agent-account-manager"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 rust-version = "1.85"
 
@@ -32,6 +32,7 @@ if-addrs = "0.13"
 tauri = { version = "=2.12.6", features = ["unstable", "tray-icon", "image-png"] }
 tauri-plugin-global-shortcut = "2.3.2"
 open = "5"
+tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2", "system-proxy"] }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]

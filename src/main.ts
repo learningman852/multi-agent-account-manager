@@ -5057,8 +5057,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       try {
         const firstRun = await invoke<boolean>("open_account_in_chrome", { providerId: provider.id, uuid });
         notice = firstRun
-          ? "已打开该号专属 Chrome：首次请在插件页点「添加至 Chrome」，再登录这个 Muse 号"
-          : "已打开该号专属 Chrome";
+          ? "已打开该号专属 Chrome 并带上登录状态：首次请在插件页点「添加至 Chrome」"
+          : "已打开该号专属 Chrome（沿用叠号里的登录）";
       } catch (err) {
         notice = String(err);
       }

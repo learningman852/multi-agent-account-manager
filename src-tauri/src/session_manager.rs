@@ -12145,7 +12145,7 @@ impl SessionManager {
 
   /// 用该账号专属资料目录启动真 Chrome（可装 Muse from Meta 插件）；返回是否首次创建
   #[cfg(desktop)]
-  pub async fn open_account_in_chrome(&self, provider_id: &str, uuid: &str) -> Result<bool, String> {
+  pub async fn open_account_in_chrome(&self, app: &AppHandle, provider_id: &str, uuid: &str) -> Result<bool, String> {
     let pid = ProviderId::parse(provider_id).ok_or_else(|| "未知平台".to_string())?;
     let (profile_dir, entry_url, proxy_raw) = {
       let locked = self.inner.lock().await;
@@ -12170,7 +12170,62 @@ impl SessionManager {
       )
     };
     let proxy = platform::parse_account_proxy(&proxy_raw).ok().flatten();
-    crate::chrome_launch::launch_account_chrome(&profile_dir, &entry_url, proxy.as_ref(), pid.is_muse())
+    let cookies = self.chrome_cookies_for(app, &pid, uuid).await;
+    let open_ext = pid.is_muse();
+    tauri::async_runtime::spawn_blocking(move || {
+      crate::chrome_launch::launch_account_chrome(&profile_dir, &entry_url, proxy.as_ref(), open_ext, cookies)
+    })
+    .await
+    .map_err(|_| "启动 Chrome 失败".to_string())?
+  }
+
+  /// 读出叠号里该账号的 Cookie，供独立 Chrome 沿用登录状态
+  #[cfg(desktop)]
+  async fn chrome_cookies_for(
+    &self,
+    app: &AppHandle,
+    pid: &ProviderId,
+    uuid: &str,
+  ) -> Vec<crate::chrome_launch::ChromeCookie> {
+    let Some(spec) = resolve_provider(pid) else { return Vec::new() };
+    #[allow(unused_mut)]
+    let mut specs: Vec<platform::ImportedCookieSpec> = Vec::new();
+    #[cfg(windows)]
+    {
+      let key = AccountKey { provider_id: pid.clone(), uuid: uuid.to_string() };
+      let urls = Self::collect_provider_cookie_urls(&spec);
+      let locked = self.inner.lock().await;
+      if let Ok(list) = self.read_windows_cookie_specs_for_hosts(app, &locked, &key, urls).await {
+        specs = list;
+      }
+    }
+    #[cfg(target_os = "macos")]
+    {
+      if let Ok(parsed) = Uuid::parse_str(uuid) {
+        if let Ok(list) =
+          platform::read_macos_cookie_specs_for_hosts(app, parsed, spec.allowed_hosts.clone()).await
+        {
+          specs = list;
+        }
+      }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+      let _ = (app, uuid, &spec);
+    }
+    specs
+      .into_iter()
+      .map(|c| crate::chrome_launch::ChromeCookie {
+        name: c.name,
+        value: c.value,
+        domain: c.domain,
+        path: c.path,
+        secure: c.secure,
+        http_only: c.http_only,
+        same_site: c.same_site,
+        max_age_secs: c.max_age_secs,
+      })
+      .collect()
   }
 
   /// 后台轮询各账号页面：AI 正在生成 → 结束时，若用户没在看该账号（不是前台账号，或主窗口不在前台），弹系统通知。

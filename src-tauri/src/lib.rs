@@ -213,6 +213,7 @@ async fn set_sidebar_collapsed(
 
 #[tauri::command]
 async fn open_account_in_chrome(
+  app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
   webview: tauri::Webview,
   provider_id: String,
@@ -223,11 +224,11 @@ async fn open_account_in_chrome(
   }
   #[cfg(desktop)]
   {
-    mgr.open_account_in_chrome(&provider_id, &uuid).await
+    mgr.open_account_in_chrome(&app, &provider_id, &uuid).await
   }
   #[cfg(not(desktop))]
   {
-    let _ = (mgr, provider_id, uuid);
+    let _ = (app, mgr, provider_id, uuid);
     Err("移动端不支持独立 Chrome".to_string())
   }
 }
