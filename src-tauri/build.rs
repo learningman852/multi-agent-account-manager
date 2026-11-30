@@ -1,5 +1,6 @@
 const APP_COMMANDS: &[&str] = &[
   "get_manager_state",
+  "open_account_in_chrome",
   "select_provider",
   "add_account",
   "rename_account",

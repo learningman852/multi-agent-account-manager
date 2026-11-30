@@ -24,6 +24,7 @@
     "allow-switch-account",
     "allow-set-modal-active",
     "allow-set-sidebar-collapsed",
+    "allow-open-account-in-chrome",
     "allow-open-official-site",
     "allow-resolve-uuid-conflict",
     "allow-dismiss-notice",

@@ -12143,6 +12143,36 @@ impl SessionManager {
     }
   }
 
+  /// 用该账号专属资料目录启动真 Chrome（可装 Muse from Meta 插件）；返回是否首次创建
+  #[cfg(desktop)]
+  pub async fn open_account_in_chrome(&self, provider_id: &str, uuid: &str) -> Result<bool, String> {
+    let pid = ProviderId::parse(provider_id).ok_or_else(|| "未知平台".to_string())?;
+    let (profile_dir, entry_url, proxy_raw) = {
+      let locked = self.inner.lock().await;
+      let acc = locked
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.provider_id == pid && a.uuid == uuid)
+        .ok_or_else(|| "账号不存在".to_string())?;
+      let spec = resolve_provider(&pid).ok_or_else(|| "该平台不支持独立 Chrome".to_string())?;
+      let safe_uuid: String = uuid
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+      (
+        locked
+          .app_data_dir
+          .join("chrome-profiles")
+          .join(format!("{}-{}", pid.as_str(), safe_uuid)),
+        spec.info.entry_url.clone(),
+        acc.proxy_url.clone().unwrap_or_default(),
+      )
+    };
+    let proxy = platform::parse_account_proxy(&proxy_raw).ok().flatten();
+    crate::chrome_launch::launch_account_chrome(&profile_dir, &entry_url, proxy.as_ref(), pid.is_muse())
+  }
+
   /// 后台轮询各账号页面：AI 正在生成 → 结束时，若用户没在看该账号（不是前台账号，或主窗口不在前台），弹系统通知。
   #[cfg(desktop)]
   async fn run_reply_notify_loop(self: &Arc<Self>, app: &AppHandle) {

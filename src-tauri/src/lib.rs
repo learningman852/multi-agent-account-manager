@@ -1,3 +1,5 @@
+#[cfg(desktop)]
+mod chrome_launch;
 mod group_transport;
 mod platform;
 mod providers;
@@ -207,6 +209,27 @@ async fn set_sidebar_collapsed(
     return Err("仅账号管理页可以修改布局".to_string());
   }
   mgr.set_sidebar_collapsed(&app, collapsed).await
+}
+
+#[tauri::command]
+async fn open_account_in_chrome(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  provider_id: String,
+  uuid: String,
+) -> Result<bool, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以打开独立 Chrome".to_string());
+  }
+  #[cfg(desktop)]
+  {
+    mgr.open_account_in_chrome(&provider_id, &uuid).await
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = (mgr, provider_id, uuid);
+    Err("移动端不支持独立 Chrome".to_string())
+  }
 }
 
 #[tauri::command]
@@ -927,6 +950,7 @@ pub fn run() {
       switch_account,
       set_modal_active,
       set_sidebar_collapsed,
+      open_account_in_chrome,
       open_official_site,
       resolve_uuid_conflict,
       dismiss_notice,
