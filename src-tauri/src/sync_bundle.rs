@@ -1,6 +1,7 @@
 use crate::platform::ImportedCookieSpec;
 use crate::storage::{
-  now_ms, AccountRecord, ExternalAgentRecord, GroupChatRecord,
+  now_ms, AccountRecord, CueDirectChatRecord, CustomProviderRecord, ExternalAgentRecord,
+  GroupChatRecord, PromptTemplate,
 };
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -46,6 +47,12 @@ pub struct SyncBundlePayload {
   pub group_chats: Vec<GroupChatRecord>,
   #[serde(default)]
   pub external_agents: Vec<ExternalAgentRecord>,
+  #[serde(default)]
+  pub cue_direct_chats: Vec<CueDirectChatRecord>,
+  #[serde(default)]
+  pub custom_providers: Vec<CustomProviderRecord>,
+  #[serde(default)]
+  pub prompt_templates: Vec<PromptTemplate>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -897,7 +904,7 @@ async fn relay_http_request(
   #[cfg(desktop)]
   {
     let _ = app;
-    let client = reqwest::Client::builder()
+    let client = crate::platform::new_reqwest_client_builder()
       .user_agent("MultiAgentAccountManager/0.2")
       .https_only(true)
       .redirect(reqwest::redirect::Policy::none())
@@ -1103,7 +1110,7 @@ async fn webdav_http_request(
   #[cfg(desktop)]
   {
     let _ = app;
-    let client = reqwest::Client::builder()
+    let client = crate::platform::new_reqwest_client_builder()
       .user_agent("MultiAgentAccountManager/0.2")
       .redirect(reqwest::redirect::Policy::none())
       .connect_timeout(Duration::from_secs(15))
@@ -1302,6 +1309,8 @@ mod tests {
         created_at_ms: 1700000000000,
         auto_alias: false,
         proxy_url: None,
+        proxy_pool_id: None,
+        proxy_pool_node_id: None,
         timezone: Some("America/New_York".to_string()),
         avatar_url: None,
         quota_text: None,
@@ -1310,10 +1319,14 @@ mod tests {
         auth_state: AuthState::Authenticated,
         cookie_expires_at_ms: None,
         cookie_session_only: false,
+        lightweight_chat: false,
       }],
       account_cookies: cookies,
       group_chats: Vec::new(),
       external_agents: Vec::new(),
+      cue_direct_chats: Vec::new(),
+      custom_providers: Vec::new(),
+      prompt_templates: Vec::new(),
     };
 
     let encrypted = encrypt_sync_bundle(&payload, "pass1234").expect("encrypt ok");
